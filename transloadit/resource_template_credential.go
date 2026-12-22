@@ -86,12 +86,31 @@ func resourceTemplateCredentialRead(d *schema.ResourceData, meta interface{}) er
 		"created":  templateCredential.Created,
 		"modified": templateCredential.Modified,
 	}
+	keepMaskedValues(templateCredential.Content, d.Get("content").(string))
 	result, err := json.Marshal(templateCredential.Content)
 	if err != nil {
 		return fmt.Errorf("Content field can't be marshalled to json +%v", templateCredential.Content)
 	}
 	toSave["content"] = string(result)
 	return saveToState(d, toSave)
+}
+
+// maskedValue is what the API returns instead of a secret.
+const maskedValue = "********"
+
+// keepMaskedValues restores values that the API masked from the content Terraform already knows.
+// Otherwise every refresh would replace the secret in state and plan a change that never settles.
+func keepMaskedValues(content map[string]interface{}, known string) {
+	var knownContent map[string]interface{}
+	// Imports have no known content, so there is nothing to restore.
+	if err := json.Unmarshal([]byte(known), &knownContent); err != nil {
+		return
+	}
+	for key, value := range content {
+		if knownValue, ok := knownContent[key]; ok && value == maskedValue {
+			content[key] = knownValue
+		}
+	}
 }
 
 func resourceTemplateCredentialDelete(d *schema.ResourceData, meta interface{}) error {
