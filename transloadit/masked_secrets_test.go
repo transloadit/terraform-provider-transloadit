@@ -1,12 +1,14 @@
 package transloadit
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/terraform"
 	transloadit "github.com/transloadit/go-sdk"
 )
 
@@ -68,5 +70,60 @@ func TestTemplateCredentialReadKeepsMaskedSecrets(t *testing.T) {
 				t.Errorf("got %s, want %s (%v)", got, tt.want, err)
 			}
 		})
+	}
+}
+
+// Terraform saves the planned values when an update fails, unless the provider says otherwise.
+// A masked refresh would then keep a secret the API never accepted, and no plan would retry it.
+func TestTemplateCredentialFailedUpdateIsRetried(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodPut {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"REJECTED","message":"rejected"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"ok":"TEMPLATE_CREDENTIALS_FOUND","credential":{"id":"id","name":"name","type":"s3","content":{"key":"k","secret":"********"}}}`))
+	}))
+	defer server.Close()
+
+	options := transloadit.DefaultConfig
+	options.Endpoint = server.URL
+	options.AuthKey = "key"
+	options.AuthSecret = "secret"
+	client := transloadit.NewClient(options)
+
+	const oldContent = `{"key":"k","secret":"old"}`
+	const newContent = `{"key":"k","secret":"new"}`
+	resource := resourceTemplateCredential()
+	state := &terraform.InstanceState{ID: "id", Attributes: map[string]string{
+		"id": "id", "name": "name", "type": "s3", "content": oldContent,
+	}}
+	config := terraform.NewResourceConfigRaw(map[string]interface{}{
+		"name": "name", "type": "s3", "content": newContent,
+	})
+	ctx := context.Background()
+
+	diff, err := resource.Diff(ctx, state, config, &client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, diags := resource.Apply(ctx, state, diff, &client)
+	if !diags.HasError() {
+		t.Fatal("expected the update to fail")
+	}
+	state, diags = resource.RefreshWithoutUpgrade(ctx, state, &client)
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	if equal, err := AreEqualJSON(state.Attributes["content"], oldContent); err != nil || !equal {
+		t.Errorf("state holds %s, want %s (%v)", state.Attributes["content"], oldContent, err)
+	}
+	diff, err = resource.Diff(ctx, state, config, &client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff == nil || diff.Attributes["content"] == nil {
+		t.Error("the next plan does not retry the rejected secret")
 	}
 }

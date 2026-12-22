@@ -121,6 +121,8 @@ func resourceTemplateCredentialDelete(d *schema.ResourceData, meta interface{}) 
 
 func resourceTemplateCredentialUpdate(d *schema.ResourceData, meta interface{}) error {
 	client := meta.(*transloadit.Client)
+	// If the update fails, keep the previous state so that the next plan retries it.
+	d.Partial(true)
 	templateCredentialContent, err := jsonStringToTemplateCredentialContent(d.Get("content").(string))
 	if err != nil {
 		return err
@@ -130,8 +132,11 @@ func resourceTemplateCredentialUpdate(d *schema.ResourceData, meta interface{}) 
 		Type:    d.Get("type").(string),
 		Content: *templateCredentialContent,
 	}
-	err = client.UpdateTemplateCredential(context.Background(), d.Id(), payload)
-	return err
+	if err := client.UpdateTemplateCredential(context.Background(), d.Id(), payload); err != nil {
+		return err
+	}
+	d.Partial(false)
+	return nil
 }
 
 func jsonStringToTemplateCredentialContent(src string) (*map[string]interface{}, error) {
