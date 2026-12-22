@@ -125,14 +125,17 @@ func resourceTemplateCredentialUpdate(d *schema.ResourceData, meta interface{}) 
 	client := meta.(*transloadit.Client)
 	// If the update fails, keep the previous state so that the next plan retries it.
 	d.Partial(true)
-	templateCredentialContent, err := jsonStringToTemplateCredentialContent(d.Get("content").(string))
-	if err != nil {
-		return err
-	}
 	payload := transloadit.TemplateCredential{
-		Name:    d.Get("name").(string),
-		Type:    d.Get("type").(string),
-		Content: *templateCredentialContent,
+		Name: d.Get("name").(string),
+		Type: d.Get("type").(string),
+	}
+	// Without content, the API keeps what it has, including secrets rotated outside of Terraform.
+	if d.HasChange("content") {
+		templateCredentialContent, err := jsonStringToTemplateCredentialContent(d.Get("content").(string))
+		if err != nil {
+			return err
+		}
+		payload.Content = *templateCredentialContent
 	}
 	if err := client.UpdateTemplateCredential(context.Background(), d.Id(), payload); err != nil {
 		return err

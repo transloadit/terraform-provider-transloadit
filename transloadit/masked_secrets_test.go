@@ -133,3 +133,52 @@ func TestTemplateCredentialFailedUpdateIsRetried(t *testing.T) {
 		t.Error("the next plan does not retry the rejected secret")
 	}
 }
+
+// A secret may have been rotated outside of Terraform, which a masked refresh cannot see.
+// Sending the content along with a new name would silently undo that.
+func TestTemplateCredentialRenameLeavesContentAlone(t *testing.T) {
+	var sent map[string]interface{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.Unmarshal([]byte(r.FormValue("params")), &sent); err != nil {
+			t.Error(err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":"TEMPLATE_CREDENTIALS_UPDATED"}`))
+	}))
+	defer server.Close()
+
+	options := transloadit.DefaultConfig
+	options.Endpoint = server.URL
+	options.AuthKey = "key"
+	options.AuthSecret = "secret"
+	client := transloadit.NewClient(options)
+
+	resource := resourceTemplateCredential()
+	state := &terraform.InstanceState{ID: "id", Attributes: map[string]string{
+		"id": "id", "name": "old", "type": "s3", "content": `{"key":"k","secret":"s"}`,
+	}}
+	ctx := context.Background()
+	for _, tt := range []struct {
+		name, content string
+		sendsContent  bool
+	}{
+		// Only the formatting of the content differs here.
+		{"renamed", `{ "secret": "s", "key": "k" }`, false},
+		{"renamed", `{"key":"k","secret":"new"}`, true},
+	} {
+		sent = nil
+		config := terraform.NewResourceConfigRaw(map[string]interface{}{
+			"name": tt.name, "type": "s3", "content": tt.content,
+		})
+		diff, err := resource.Diff(ctx, state, config, &client)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, diags := resource.Apply(ctx, state, diff, &client); diags.HasError() {
+			t.Fatal(diags)
+		}
+		if sent["name"] != tt.name || (sent["content"] != nil) != tt.sendsContent {
+			t.Errorf("%s: sent name %v and content %v", tt.content, sent["name"], sent["content"])
+		}
+	}
+}

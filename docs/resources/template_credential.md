@@ -80,8 +80,9 @@ Change of `type` will trigger a delete/creation of the resource
 
 - Terraform stores `content`, including its secrets, as plain text in the state. Protect your state accordingly.
 - The API masks secrets, so Terraform cannot detect when a secret was changed outside of Terraform.
-- Removing a field from `content` does not clear it at Transloadit, so a removed secret keeps showing a change. Set the
-  field to an empty string to clear it. The field named `secret` cannot be cleared, only replaced.
+- Removing a field from `content` does not clear it at Transloadit, so a removed secret keeps showing a change. See
+  [updating credentials](https://transloadit.com/docs/api/template-credentials-credentials-id-put/) for which fields can
+  be cleared and how.
 
 ## Import
 
