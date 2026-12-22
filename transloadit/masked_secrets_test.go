@@ -60,6 +60,12 @@ func TestTemplateCredentialReadKeepsMaskedSecrets(t *testing.T) {
 		"masked field missing from state stays masked": {
 			`{"key":"k"}`, `{"key":"k","secret":"********"}`, `{"key":"k","secret":"********"}`,
 		},
+		"empty value does not hide a stored secret": {
+			`{"key":"k","secret":""}`, `{"key":"k","secret":"********"}`, `{"key":"k","secret":"********"}`,
+		},
+		"null does not hide a stored secret": {
+			`{"key":"k","secret":null}`, `{"key":"k","secret":"********"}`, `{"key":"k","secret":"********"}`,
+		},
 		"import has no known value": {
 			``, `{"key":"k","secret":"********"}`, `{"key":"k","secret":"********"}`,
 		},

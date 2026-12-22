@@ -107,7 +107,9 @@ func keepMaskedValues(content map[string]interface{}, known string) {
 		return
 	}
 	for key, value := range content {
-		if knownValue, ok := knownContent[key]; ok && value == maskedValue {
+		knownValue := knownContent[key]
+		// The API only masks populated fields, so an empty known value cannot be what it stores.
+		if value == maskedValue && knownValue != nil && knownValue != "" {
 			content[key] = knownValue
 		}
 	}
