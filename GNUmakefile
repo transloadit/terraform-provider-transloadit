@@ -50,7 +50,7 @@ release: vet test
 			if [ "$${os}" = "windows" ]; then OS_EXT=".exe"; echo "windows ext"; else OS_EXT=""; fi && \
 			echo "$${os} $${OS_EXT}" && \
 			rm -f $(BUILD_PATH)/$(PROVIDER)_$(VERSION)$${OS_EXT} && \
-			cgo_enabled=0 GOOS=$${os} GOARCH=$${arch} go build -o $(BUILD_PATH)/$(PROVIDER)_$(VERSION)$${OS_EXT} . && \
+			cgo_enabled=0 GOOS=$${os} GOARCH=$${arch} go build -ldflags "-X main.version=$(patsubst v%,%,$(VERSION))" -o $(BUILD_PATH)/$(PROVIDER)_$(VERSION)$${OS_EXT} . && \
 			cd $(BUILD_PATH) && \
 			rm -f $(BUILD_PATH)/$(PROVIDER)_$${os}_$${arch}.tar.gz && \
 			tar -cvzf $(BUILD_PATH)/$(PROVIDER)_$${os}_$${arch}.tar.gz $(PROVIDER)_$(VERSION)$${OS_EXT} && \
