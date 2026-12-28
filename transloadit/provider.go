@@ -9,6 +9,9 @@ import (
 
 const prefix = "transloadit_"
 
+// Version is the version of this provider, which it sends to Transloadit with every request.
+var Version = "dev"
+
 func Provider() *schema.Provider {
 	return &schema.Provider{
 		Schema: map[string]*schema.Schema{
@@ -40,6 +43,7 @@ func Provider() *schema.Provider {
 
 func configureProvider(d *schema.ResourceData) (interface{}, error) {
 	options := transloadit.DefaultConfig
+	options.ClientName = "terraform-provider-transloadit:" + Version
 	if endpoint, ok := d.GetOk("endpoint"); ok {
 		options.Endpoint = endpoint.(string)
 	}

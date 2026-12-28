@@ -2,6 +2,7 @@ package transloadit
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -90,6 +91,9 @@ type AssemblyInfo struct {
 	ParentID               string                 `json:"parent_id"`
 	AssemblyURL            string                 `json:"assembly_url"`
 	AssemblySSLURL         string                 `json:"assembly_ssl_url"`
+	Region                 string                 `json:"region,omitempty"`
+	UpdateStreamURL        string                 `json:"update_stream_url,omitempty"`
+	WebSocketURL           string                 `json:"websocket_url,omitempty"`
 	BytesReceived          int                    `json:"bytes_received"`
 	BytesExpected          Integer                `json:"bytes_expected"`
 	StartDate              string                 `json:"start_date"`
@@ -116,12 +120,42 @@ type AssemblyInfo struct {
 	Results                map[string][]*FileInfo `json:"results"`
 	Params                 string                 `json:"params"`
 
+	// Optional diagnostics. Reason can be any JSON value and Cmd can be
+	// a string or an array of arguments. A nil ExitCode means unknown.
+	BuildID      string          `json:"build_id,omitempty"`
+	Step         string          `json:"step,omitempty"`
+	PreviousStep string          `json:"previousStep,omitempty"`
+	Reason       json.RawMessage `json:"reason,omitempty"`
+	Cmd          json.RawMessage `json:"cmd,omitempty"`
+	Stdout       string          `json:"stdout,omitempty"`
+	Stderr       string          `json:"stderr,omitempty"`
+	ExitCode     *float64        `json:"exitCode,omitempty"`
+	ExitSignal   string          `json:"exitSignal,omitempty"`
+
 	// Since 7 March 2018, the user agent, IP and referer are no longer
 	// stored by Transloadit (see https://transloadit.com/blog/2018/03/gdpr/)
 	// Therefore, these properties will always hold empty strings.
 	ClientAgent   string
 	ClientIp      string
 	ClientReferer string
+
+	// Warnings is omitted from JSON when nil or empty.
+	Warnings []AssemblyWarning `json:"warnings,omitempty"`
+}
+
+// AssemblyWarning describes a notice or warning about an Assembly.
+// Level and Code may gain new values. Use Code to identify warnings
+// without parsing Message. For empty or unknown codes, display Message.
+type AssemblyWarning struct {
+	Level   string `json:"level"`
+	Code    string `json:"code,omitempty"`
+	Message string `json:"msg"`
+
+	// MediaTrimDurationSeconds is the plan limit in positive whole seconds.
+	// Older notices omit it. A float64 reads 60, 60.0 and 6e1 equally and
+	// represents every integer in the API's safe range exactly.
+	MediaTrimDurationSeconds *float64        `json:"media_trim_duration_seconds,omitempty"`
+	Action                   json.RawMessage `json:"action,omitempty"`
 }
 
 // FileInfo contains details about a file which was either uploaded or is the
@@ -219,10 +253,12 @@ func (assembly *Assembly) AddStep(name string, details map[string]interface{}) {
 //		panic(err)
 //	}
 func (client *Client) StartAssembly(ctx context.Context, assembly Assembly) (*AssemblyInfo, error) {
-	req, err := assembly.makeRequest(ctx, client)
+	req, bodySent, err := assembly.makeRequest(ctx, client)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create assembly request: %s", err)
 	}
+	// Ensures that the goroutine writing the body can't stay blocked.
+	defer req.Body.Close()
 
 	var info AssemblyInfo
 	// TODO: add context.Context
@@ -234,10 +270,22 @@ func (client *Client) StartAssembly(ctx context.Context, assembly Assembly) (*As
 		return &info, fmt.Errorf("failed to create assembly: %s", info.Error)
 	}
 
+	// The API can respond before it received the entire body. The remainder of
+	// the files is not sent in this case. Closing the body ends a pending write,
+	// so the result is available as soon as the current read returns.
+	req.Body.Close()
+	select {
+	case err = <-bodySent:
+	case <-ctx.Done():
+		err = ctx.Err()
+	}
+	if errors.Is(err, io.ErrClosedPipe) {
+		return &info, errors.New("received a response before all files were uploaded")
+	}
 	return &info, err
 }
 
-func (assembly *Assembly) makeRequest(ctx context.Context, client *Client) (*http.Request, error) {
+func (assembly *Assembly) makeRequest(ctx context.Context, client *Client) (*http.Request, <-chan error, error) {
 	// TODO: test with huge files
 	url := client.config.Endpoint + "/assemblies"
 	bodyReader, bodyWriter := io.Pipe()
@@ -263,8 +311,15 @@ func (assembly *Assembly) makeRequest(ctx context.Context, client *Client) (*htt
 
 	params, signature, err := client.sign(options)
 	if err != nil {
-		return nil, fmt.Errorf("unable to create upload request: %s", err)
+		for _, reader := range assembly.readers {
+			reader.Reader.Close()
+		}
+		return nil, nil, fmt.Errorf("unable to create upload request: %s", err)
 	}
+
+	// Receives the result of writing the entire body, including the closing
+	// boundary.
+	bodySent := make(chan error, 1)
 
 	// All writes to the multipart.Writer multiWriter _must_ happen inside this
 	// goroutine because the writer is connected to the HTTP requst using an
@@ -272,42 +327,57 @@ func (assembly *Assembly) makeRequest(ctx context.Context, client *Client) (*htt
 	// a corresponding read is happening from the HTTP request. The gist is that
 	// the writes and reads must not occur sequentially but in parallel.
 	go func() {
-		defer bodyWriter.Close()
-		defer multiWriter.Close()
-		// Add additional keys and values
-
-		if err := multiWriter.WriteField("params", params); err != nil {
-			fmt.Println(fmt.Errorf("unable to write params field: %s", err))
+		err := assembly.writeBody(multiWriter, params, signature)
+		if err == nil {
+			err = multiWriter.Close()
 		}
-		if err := multiWriter.WriteField("signature", signature); err != nil {
-			fmt.Println(fmt.Errorf("unable to write signature field: %s", err))
-		}
-
-		// Add files to upload
-		for _, reader := range assembly.readers {
-			defer reader.Reader.Close()
-
-			part, err := multiWriter.CreateFormFile(reader.Field, reader.Name)
-			if err != nil {
-				fmt.Println(fmt.Errorf("unable to create form field: %s", err))
-			}
-
-			if _, err := io.Copy(part, reader.Reader); err != nil {
-				fmt.Println(fmt.Errorf("unable to create upload request: %s", err))
-			}
-		}
+		bodySent <- err
+		// A non-nil error aborts the HTTP request, so the server can't mistake
+		// the body for a complete one.
+		bodyWriter.CloseWithError(err)
 	}()
 
 	// Create HTTP request
 	req, err := http.NewRequest("POST", url, bodyReader)
 	if err != nil {
-		return nil, fmt.Errorf("unable to create upload request: %s", err)
+		bodyReader.Close()
+		return nil, nil, fmt.Errorf("unable to create upload request: %s", err)
 	}
 
 	req = req.WithContext(ctx)
 	req.Header.Set("Content-Type", multiWriter.FormDataContentType())
 
-	return req, nil
+	return req, bodySent, nil
+}
+
+// writeBody writes the fields and files, but not the closing boundary. It
+// closes all files, even if an error occurs.
+func (assembly *Assembly) writeBody(multiWriter *multipart.Writer, params, signature string) error {
+	for _, reader := range assembly.readers {
+		defer reader.Reader.Close()
+	}
+
+	// Add additional keys and values
+	if err := multiWriter.WriteField("params", params); err != nil {
+		return fmt.Errorf("unable to write params field: %w", err)
+	}
+	if err := multiWriter.WriteField("signature", signature); err != nil {
+		return fmt.Errorf("unable to write signature field: %w", err)
+	}
+
+	// Add files to upload
+	for _, reader := range assembly.readers {
+		part, err := multiWriter.CreateFormFile(reader.Field, reader.Name)
+		if err != nil {
+			return fmt.Errorf("unable to create form field: %w", err)
+		}
+
+		if _, err := io.Copy(part, reader.Reader); err != nil {
+			return fmt.Errorf("unable to upload file %q: %w", reader.Name, err)
+		}
+	}
+
+	return nil
 }
 
 var (

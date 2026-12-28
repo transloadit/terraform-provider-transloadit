@@ -4,7 +4,7 @@ go 1.25.8
 
 require (
 	github.com/hashicorp/terraform-plugin-sdk/v2 v2.40.1
-	github.com/transloadit/go-sdk v1.7.1
+	github.com/transloadit/go-sdk v1.8.0
 )
 
 require (
