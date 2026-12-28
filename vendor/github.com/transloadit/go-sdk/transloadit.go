@@ -4,7 +4,7 @@ package transloadit
 import (
 	"context"
 	"crypto/hmac"
-	"crypto/sha1"
+	cryptorand "crypto/rand"
 	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/hex"
@@ -65,7 +65,8 @@ type authListOptions struct {
 	*ListOptions
 
 	// For internal use only!
-	Auth authParams `json:"auth"`
+	Auth  authParams `json:"auth"`
+	Nonce string     `json:"nonce"`
 }
 
 // RequestError represents an error returned by the Transloadit API alongside
@@ -155,6 +156,29 @@ func (client *Client) doRequest(req *http.Request, result interface{}) error {
 	return nil
 }
 
+// pathSegment escapes an ID so that it is sent as exactly one segment of a
+// request path. The API matches the raw path, so every character that RFC 3986
+// allows in a segment is kept as it is, unlike with url.PathEscape. HTTP clients
+// normalize "." and "..", also when they are percent-encoded, so these cannot be
+// sent as an ID.
+func pathSegment(id string) (string, error) {
+	switch strings.Replace(strings.ToLower(id), "%2e", ".", -1) {
+	case "", ".", "..":
+		return "", fmt.Errorf("transloadit: invalid ID %q", id)
+	}
+
+	var segment strings.Builder
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || strings.IndexByte("-._~!$&'()*+,;=:@", c) >= 0 {
+			segment.WriteByte(c)
+		} else {
+			fmt.Fprintf(&segment, "%%%02X", c)
+		}
+	}
+	return segment.String(), nil
+}
+
 func (client *Client) request(ctx context.Context, method string, path string, content map[string]interface{}, result interface{}) error {
 	uri := path
 	// Don't add host for absolute urls
@@ -200,12 +224,18 @@ func (client *Client) request(ctx context.Context, method string, path string, c
 func (client *Client) listRequest(ctx context.Context, path string, listOptions *ListOptions, result interface{}) error {
 	uri := client.config.Endpoint + "/" + path
 
+	// Identical list filters and expiry would otherwise reuse the same signature.
+	var nonce [16]byte
+	if _, err := cryptorand.Read(nonce[:]); err != nil {
+		return fmt.Errorf("unable to create list request nonce: %w", err)
+	}
 	options := authListOptions{
 		ListOptions: listOptions,
 		Auth: authParams{
 			Key:     client.config.AuthKey,
 			Expires: getExpireString(),
 		},
+		Nonce: hex.EncodeToString(nonce[:]),
 	}
 
 	b, err := json.Marshal(options)
@@ -213,11 +243,11 @@ func (client *Client) listRequest(ctx context.Context, path string, listOptions 
 		return fmt.Errorf("unable to create signature: %s", err)
 	}
 
-	hash := hmac.New(sha1.New, []byte(client.config.AuthSecret))
+	hash := hmac.New(sha512.New384, []byte(client.config.AuthSecret))
 	hash.Write(b)
 
 	params := string(b)
-	signature := hex.EncodeToString(hash.Sum(nil))
+	signature := "sha384:" + hex.EncodeToString(hash.Sum(nil))
 
 	v := url.Values{}
 	v.Set("params", params)
@@ -294,7 +324,7 @@ func (client *Client) CreateSignedSmartCDNUrl(opts SignedSmartCDNUrlOptions) str
 
 	stringToSign := fmt.Sprintf("%s/%s/%s?%s", workspaceSlug, templateSlug, inputField, queryString)
 
-	// Create signature using SHA-256
+	// Smart CDN signatures intentionally remain SHA-256; API request signatures use SHA-384.
 	hash := hmac.New(sha256.New, []byte(client.config.AuthSecret))
 	hash.Write([]byte(stringToSign))
 	signature := url.QueryEscape("sha256:" + hex.EncodeToString(hash.Sum(nil)))
