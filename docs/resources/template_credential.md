@@ -76,6 +76,15 @@ The following arguments are supported:
 `name` and `content` argument can be updated without recreating template credential. 
 Change of `type` will trigger a delete/creation of the resource
 
+## Secrets
+
+- Terraform stores `content`, including its secrets, as plain text in the state. Protect your state accordingly.
+- The API masks secrets, so Terraform cannot detect when a secret was changed outside of Terraform.
+  Changing `content` sends all of it, so first update your configuration if you rotated a secret elsewhere.
+- Removing a field from `content` does not clear it at Transloadit, so a removed secret keeps showing a change. See
+  [updating credentials](https://transloadit.com/docs/api/template-credentials-credentials-id-put/) for which fields can
+  be cleared and how.
+
 ## Import
 
 Template credential can be imported using the `id`, e.g.
@@ -84,3 +93,5 @@ Template credential can be imported using the `id`, e.g.
 $ terraform import transloadit_template_credential.my_template 908ab54f2c4b479184db637709320c85
 ```
 
+The API masks secrets, so the first plan after an import shows a change to `content`, even if your configuration
+matches. If it lists every stored secret, applying it settles the plan.
